@@ -1,53 +1,146 @@
-# Problem Log
+# ProblemLog — Full-Stack Web App & Go REST API
 
-Problem Log is a fullstack web app for tracking competitive programming practice (Codeforces style). You can register your own account, log problems with ratings and notes, organize them with tags, record attempts (`AC`, `WA`, `TLE`, `MLE`, `RE`, `CE`), check your progress stats, and see which old or failed problems need review.
+**ProblemLog** is a full-stack web application and REST API built with **Go (`chi` + `pgx`)**, **PostgreSQL 17**, **Vanilla JS (SPA)**, and **nginx** in **Docker Compose**. It lets competitive programmers track problems, log attempt verdicts (`AC`, `WA`, `TLE`, `MLE`, `RE`, `CE`), organize topic tags, view progress stats, and maintain a spaced-repetition review queue.
 
-Stack: **Go** (`chi` + `pgx`), **PostgreSQL 17**, **JWT + bcrypt**, **plain HTML/CSS/ES modules** served by **nginx**, all running in **Docker Compose**.
+> **Mobile Companion:** This exact Go REST API also powers the **[ProblemLog Android App](https://github.com/TheILICH/problemlog_mobile_project#readme)** (Kotlin + Jetpack Compose + Room + WorkManager).
 
-## What is inside
+---
 
-### Database models & relations
-Schema lives in `migrations/00001_init.sql` through `migrations/00003_endterm.sql` (see `docs/er-diagram.mmd`):
-- **users <-> profiles (1-1)**: `profiles.user_id` is both primary key and foreign key, so every user gets one profile.
-- **users -> problems (1-N)**: each problem belongs to a `user_id`, and every problem query filters by the logged-in user.
-- **problems -> attempts (1-N)**: logging an `AC` automatically sets the problem to `solved`, and deleting attempts recalculates the status.
-- **problems <-> tags (N-N)**: joined via `problem_tags` so topic tags are shared across the app.
-- **revoked_tokens**: stores SHA-256 hashes of logged-out JWTs until they expire, so logging out actually invalidates the token on the server too.
+## System Architecture
 
-Only the 12 default topic tags are seeded on startup (`migrations/00002_seed_tags.sql`). There are no demo accounts or hardcoded credentials — every user registers through `#/signup`.
+```mermaid
+flowchart LR
+    BROWSER["Browser SPA\n(Vanilla JS + Hash Router\n+ Service Layer)"]
+    NGINX["nginx Container\nPort 3000\n/api/* reverse proxy"]
+    GO["Go API Container\nchi + pgx + JWT + bcrypt\nPort 8080"]
+    PG[("PostgreSQL 17\nbackend-net only\n(not exposed to browser)")]
 
-### Guest vs Authenticated users
-- **Guest**: can open the Home overview (`#/home`, backed by `GET /overview`), browse the public tag catalog (`#/tags`) with live search, sorting, and pagination, and sign up or log in.
-- **Authenticated user**: unlocks personal problem tracking (`#/problems`) with search, status/tag/rating filters, sorting, and pagination; full problem detail (`#/problems/:id`) with attempt logging and tag attach/detach; personal progress stats (`#/stats`); the review queue (`#/review`); creating/editing/deleting tags (`#/tags`); and full account management (`#/profile`).
+    BROWSER <--> NGINX
+    NGINX <-->|"/api/* -> :8080/*"| GO
+    GO <--> PG
+```
 
-### Frontend structure
-All API requests are kept out of the page components:
-- `frontend/public/js/api.js` - `fetch` wrapper, JWT token storage, `401` session-expired handling, query string helper
-- `frontend/public/js/services.js` - separated service layer (`overviewService`, `authService`, `profileService`, `problemsService`, `tagsService`, `insightsService`)
-- `frontend/public/js/app.js` - hash router that parses both path and query params (`#/problems?q=dp&status=solved&page=2`), so refreshing the page keeps the exact view and filters
-- `frontend/public/js/pages/*.js` - UI rendering only
+---
 
-## API documentation & Postman
+## PostgreSQL Database Schema (ER Diagram)
 
-- Full endpoint reference (all routes, query params, bodies, status codes): `docs/API.md`
-- Postman Collection: `postman/problem-log.postman_collection.json` (creates a fresh user via signup, tests public routes, auth, logout revocation, CRUD, search/filter/sort/pagination, stats, review, error cases, and deletes the test account at the end).
+```mermaid
+erDiagram
+    USERS ||--|| PROFILES : "has (1-1)"
+    USERS ||--o{ PROBLEMS : "owns (1-N)"
+    PROBLEMS ||--o{ ATTEMPTS : "has (1-N)"
+    PROBLEMS ||--o{ PROBLEM_TAGS : ""
+    TAGS ||--o{ PROBLEM_TAGS : ""
 
-## How to run
+    USERS {
+        bigint id PK
+        text username "UNIQUE, lowercase"
+        text password_hash "bcrypt"
+        timestamptz created_at
+    }
+    PROFILES {
+        bigint user_id PK,FK
+        text codeforces_handle
+        int target_rating "800-3500, nullable"
+        text bio
+        timestamptz updated_at
+    }
+    PROBLEMS {
+        bigint id PK
+        bigint user_id FK
+        text platform
+        text external_id "UNIQUE with user_id + platform"
+        text title
+        int rating "800-3500, nullable"
+        text status "todo / attempted / solved"
+        text notes
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    ATTEMPTS {
+        bigint id PK
+        bigint problem_id FK
+        text verdict "AC WA TLE MLE RE CE"
+        int minutes
+        timestamptz attempted_at
+    }
+    TAGS {
+        bigint id PK
+        text name "UNIQUE, lowercase"
+        text description
+        timestamptz created_at
+    }
+    PROBLEM_TAGS {
+        bigint problem_id PK,FK
+        bigint tag_id PK,FK
+    }
+    REVOKED_TOKENS {
+        text token_hash PK "SHA-256 of JWT"
+        timestamptz expires_at
+    }
+```
 
-1. Copy `.env.example` to `.env` and fill in your own `POSTGRES_PASSWORD` and `JWT_SECRET` (at least 32 characters).
-2. Start all three containers (`db`, `backend`, `frontend`):
+---
+
+## Guest vs Authenticated User
+
+| Feature | Guest | Authenticated User |
+| --- | --- | --- |
+| Home overview (live DB counts & popular tags) | Yes | Yes |
+| Public Tag catalog (search, sort, paginate) | Read-only | Full CRUD (add/edit/delete) |
+| Personal Problem Log CRUD + search/filter/sort/pagination | Blocked (`401` / redirected to `#/login`) | Yes |
+| Attempt history & automatic status transitions (SQL transactions) | Blocked | Yes |
+| Personal Stats & Spaced-Repetition Review Queue | Blocked | Yes |
+| Profile management (handle, target rating, bio, username, password) | Blocked | Yes |
+
+> **No Demo Accounts:** Users register their own accounts via `#/signup`. Passwords are salted and hashed with `bcrypt`, JWTs include a random `jti` (`crypto/rand`), and `POST /auth/logout` revokes tokens server-side in `revoked_tokens`.
+
+---
+
+## Key REST API Endpoints
+
+| Access | Method & Path | Description |
+| --- | --- | --- |
+| Public | `GET /health`, `GET /overview` | Health check + live public DB summary |
+| Public | `POST /auth/signup`, `POST /auth/login` | Register / sign in (returns JWT + user) |
+| Public | `GET /tags?q=&sort=&order=&page=&limit=` | Paginated tag catalog |
+| Auth | `POST /auth/logout` | Server-side JWT revocation (`204`) |
+| Auth | `GET /me`, `PATCH /me`, `PUT /me/profile`, `PUT /me/password` | Account & profile management |
+| Auth | `GET /problems?q=&status=&tag=&min_rating=&max_rating=&sort=&order=&page=&limit=` | Filtered, sorted, paginated problems |
+| Auth | `POST /problems`, `GET /problems/{id}`, `PUT /problems/{id}`, `DELETE /problems/{id}` | Problem CRUD (owner-scoped) |
+| Auth | `POST /problems/{id}/attempts`, `DELETE /problems/{id}/attempts/{attemptId}` | Transactional attempt logging & status recalculation |
+| Auth | `GET /stats`, `GET /review` | Aggregated progress stats & review queue |
+
+---
+
+## How to Run (Setup Guide)
+
+### Step 1: Configure & Start with Docker Compose
+
+Requires **Docker Desktop**.
 
 ```bash
+cp .env.example .env
+# Edit .env and set POSTGRES_PASSWORD and a 32+ character JWT_SECRET
 docker compose up --build
 ```
 
-3. Open the app:
-- Web app: `http://localhost:3000`
-- REST API: `http://localhost:8080`
+* **Web App:** `http://localhost:3000`
+* **Go API Health:** `http://localhost:8080/health`
 
-To wipe the database and run migrations fresh:
+### Step 2: Run Automated Tests
 
-```bash
-docker compose down -v
-docker compose up --build
-```
+* **Go unit tests:** `go test ./...`
+* **Postman Collection:** Import `postman/ProblemLog_Endterm.postman_collection.json` into Postman and click **Run collection** -> **52/52 assertions pass** (covers guest access, signup, logout revocation `401`, CRUD, filters, sorting, pagination, transactions, and cleanup).
+
+---
+
+## Screenshots
+
+| Guest Home (Live DB Counts) | Problems (Filter, Sort & Pagination) | Problem Detail & Attempts |
+| --- | --- | --- |
+| ![Guest Home](screenshots/web_guest_home.png) | ![Problems](screenshots/web_problems.png) | ![Detail](screenshots/web_detail.png) |
+
+| Progress Stats | Remote Profile | Postman Suite (52/52 Pass) |
+| --- | --- | --- |
+| ![Stats](screenshots/web_stats.png) | ![Profile](screenshots/web_profile.png) | ![Postman](screenshots/web_postman.png) |
