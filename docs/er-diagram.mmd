@@ -1,0 +1,59 @@
+erDiagram
+    USERS ||--|| PROFILES : "has (1-1)"
+    USERS ||--o{ PROBLEMS : "owns (1-N)"
+    PROBLEMS ||--o{ ATTEMPTS : "has (1-N)"
+    PROBLEMS ||--o{ PROBLEM_TAGS : "tagged"
+    TAGS ||--o{ PROBLEM_TAGS : "used in"
+
+    USERS {
+        bigint id PK
+        text username UK
+        text password_hash
+        timestamptz created_at
+    }
+
+    PROFILES {
+        bigint user_id PK,FK
+        text codeforces_handle
+        int target_rating
+        text bio
+        timestamptz updated_at
+    }
+
+    PROBLEMS {
+        bigint id PK
+        bigint user_id FK
+        text platform
+        text external_id
+        text title
+        int rating
+        text status
+        text notes
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ATTEMPTS {
+        bigint id PK
+        bigint problem_id FK
+        text verdict
+        int minutes
+        timestamptz attempted_at
+    }
+
+    TAGS {
+        bigint id PK
+        text name UK
+        text description
+        timestamptz created_at
+    }
+
+    PROBLEM_TAGS {
+        bigint problem_id PK,FK
+        bigint tag_id PK,FK
+    }
+
+    REVOKED_TOKENS {
+        text token_hash PK
+        timestamptz expires_at
+    }

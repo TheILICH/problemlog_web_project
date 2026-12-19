@@ -1,0 +1,15 @@
+.git
+.gitignore
+.dockerignore
+.env
+.env.*
+Dockerfile
+compose.yaml
+README.md
+frontend/
+postman/
+docs/
+bin/
+*.zip
+.idea/
+.vscode/
